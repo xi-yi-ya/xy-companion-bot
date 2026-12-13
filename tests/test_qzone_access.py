@@ -79,6 +79,7 @@ async def test_targeted_space_read_is_readonly_and_retains_real_author():
                         "tid": "test-target",
                         "content": "合成测试动态",
                         "created_time": int(NOW.timestamp()),
+                        "pic": [{"url3": "https://photogzmaz.photo.store.qq.com/qzone/photo/1"}],
                     }
                 ],
             },
@@ -89,6 +90,7 @@ async def test_targeted_space_read_is_readonly_and_retains_real_author():
     )
     assert account == "123456" and len(calls) == 1
     assert len(posts) == 1 and posts[0]["author"] == "777777" and "合成测试" in posts[0]["body"]
+    assert posts[0]["images"] == ["https://photogzmaz.photo.store.qq.com/qzone/photo/1"]
 
 
 async def test_targeted_reader_refusal_is_not_faked_as_empty_feed():

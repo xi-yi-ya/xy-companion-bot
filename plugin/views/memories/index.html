@@ -2,7 +2,7 @@
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Bot 设置</title><link rel="stylesheet" href="./style.css"><script src="/api/plugin/page/bridge-sdk.js"></script></head>
 <body><main>
   <header class="top"><div><small>YOUR LOCAL COMPANION</small><h1>Bot 设置</h1><p>人设决定它是谁，记忆保存你们经历过的事。</p></div><span id="model" class="badge"></span></header>
-  <nav class="tabs" aria-label="Bot 设置分类"><button class="tab active" data-tab="persona" aria-selected="true">L0 固定人设</button><button class="tab" data-tab="habits" aria-selected="false">L1 长期习惯</button><button class="tab" data-tab="approvals" aria-selected="false">修改审批 <span id="pending-count"></span></button><button class="tab" data-tab="memory" aria-selected="false">L2 记忆</button><button class="tab" data-tab="rules" aria-selected="false">记忆规则</button><button class="tab" data-tab="web" aria-selected="false">自主上网</button><button class="tab" data-tab="metrics" aria-selected="false">用量与连续性</button><button class="tab" data-tab="proactive" aria-selected="false">主动联系</button><button class="tab" data-tab="qq" aria-selected="false">QQ 连接</button><button class="tab" data-tab="qzone" aria-selected="false">QQ 空间</button></nav>
+  <nav class="tabs" aria-label="Bot 设置分类"><button class="tab active" data-tab="persona" aria-selected="true">L0 固定人设</button><button class="tab" data-tab="habits" aria-selected="false">L1 长期习惯</button><button class="tab" data-tab="approvals" aria-selected="false">修改审批 <span id="pending-count"></span></button><button class="tab" data-tab="memory" aria-selected="false">L2 记忆</button><button class="tab" data-tab="rules" aria-selected="false">记忆规则</button><button class="tab" data-tab="web" aria-selected="false">自主上网</button><button class="tab" data-tab="models" aria-selected="false">语言模型</button><button class="tab" data-tab="metrics" aria-selected="false">用量与连续性</button><button class="tab" data-tab="proactive" aria-selected="false">主动联系</button><button class="tab" data-tab="qq" aria-selected="false">QQ 连接</button><button class="tab" data-tab="qzone" aria-selected="false">QQ 空间</button></nav>
   <nav class="tabs"><button class="tab" data-tab="qq-custom" aria-selected="false">QQ 外观与表情</button></nav>
   <p id="notice" role="status">正在读取设置…</p>
   <section id="qzone-panel" class="panel" hidden>
@@ -97,7 +97,7 @@
   </section>
   <section id="habits-panel" class="panel" hidden>
     <div class="section-heading"><div><h2>相处中形成的长期习惯</h2><p>称呼、表达习惯、共同的梗、互动风格；不按普通记忆规则衰减。</p></div><button class="refresh-persona">刷新</button></div>
-    <div class="callout"><strong>形成候选，等待你决定</strong><p>每日从跨日互动中发现候选，经过一致性检查后进入修改审批。不会因为一句玩笑或一条随机记忆自动改变人格。</p><button id="discover">检查长期习惯候选</button><p class="hint">会调用 DeepSeek；证据不足时跳过，同一天不重复生成。</p></div>
+    <div class="callout"><strong>形成候选，等待你决定</strong><p>每日从跨日互动中发现候选，经过一致性检查后进入修改审批。不会因为一句玩笑或一条随机记忆自动改变人格。</p><button id="discover">检查长期习惯候选</button><p class="hint">会调用当前选择的语言模型；证据不足时跳过，同一天不重复生成。</p></div>
     <section id="habits"></section>
   </section>
   <section id="approvals-panel" class="panel" hidden>
@@ -130,14 +130,36 @@
     <div class="section-heading"><div><h2>用量与对话连续性</h2><p>规划使用官方本地分词器；实际输入、输出和缓存以 API 返回为准。</p></div><button id="refresh-metrics">刷新用量</button></div>
     <div id="usage-totals" class="callout"></div>
     <h2>按月的实际调用统计</h2><div id="usage-monthly" class="table-wrap"></div>
-    <p class="hint">下表为模型费用。搜索/读网页的成功调用费用另列；缺失 API 用量的请求不按零费用推断。</p><div id="usage-web" class="table-wrap"></div>
+    <p class="hint">下表为模型费用。搜索/读网页的成功调用费用另列；缺失 API 用量的请求不按零费用推断。</p><details open><summary>最近每次请求：缓存、推理与延迟</summary><div id="usage-requests" class="table-wrap"></div></details><details><summary>每轮合计（含工具续轮与回退）</summary><div id="usage-rounds" class="table-wrap"></div></details><p class="hint">费用依据 API 返回的实际 Token 按标准价格核算，非平台结算回执。推理 Token 已包含在输出费用中；未知字段不视为零。未返回用量的失败请求无法确定费用。</p><div id="usage-web" class="table-wrap"></div>
     <details><summary>每日分类用量与响应延迟</summary><div id="usage-daily" class="table-wrap"></div></details>
     <details><summary>当前预算与最近的上下文构建</summary><pre id="context-metrics"></pre></details>
     <details><summary>历史连续性摘要与来源</summary><pre id="continuity-summaries"></pre></details>
-    <div class="section-heading budget-heading"><div><h2>月度费用情景估算</h2><p>美元，30 天；假设每回复平均输入 30000、输出 500 Token、一次模型请求。后台任务另列，所有数值都不是要求填满的预算。</p></div></div>
+    <div class="section-heading budget-heading"><div><h2>DeepSeek 月度费用情景估算</h2><p>美元，30 天；假设每回复平均输入 30000、输出 500 Token、一次模型请求。后台任务另列，所有数值都不是要求填满的预算。</p></div></div>
     <div id="cost-forecast" class="table-wrap"></div>
     <details><summary>持续长聊：平均输入 200000 Token / 回复</summary><p class="hint">近期原文长期在 168000–216000 之间滚动时，应参考此情景。每天新增对话与后台任务假设与上表相同。</p><div id="cost-continuous" class="table-wrap"></div></details>
     <p class="hint">谷–峰表示全部按谷价与全部按峰价的范围。真实费用取决于历史长度、工具续轮、缓存、回复长度和时段。搜索/读网页按成功次数另计。更大上下文的敏感性分析保存在项目设计报告。</p>
+  </section>
+
+  <section id="models-panel" class="panel" hidden>
+    <div class="section-heading"><div><h2>语言模型</h2><p>切换回复模型，保留阿深的人设、共同记忆和历史连续性。</p></div></div>
+    <p id="model-active" role="status">正在读取…</p>
+    <label>当前使用<select id="language-model"><option value="deepseek">DeepSeek Flash</option><option value="openai">OpenAI · GPT-6.2 Sol</option><option value="openai_astra">OpenAI · GPT-6.2 Astra</option></select></label>
+    <fieldset id="reasoning-control" class="reasoning-control" hidden>
+      <legend>思考档位</legend>
+      <div class="reasoning-scale">
+        <input id="reasoning-effort" type="range" min="0" max="2" step="1" value="0" aria-label="思考档位" aria-valuetext="低 · Low">
+        <output id="reasoning-value" for="reasoning-effort" class="badge">低 · Low</output>
+        <div class="reasoning-ticks" aria-hidden="true"><span>Low</span><span>Medium</span><span>High</span></div>
+      </div>
+    </fieldset>
+    <label><input type="checkbox" id="model-fallback"> OpenAI 暂时不可用时回退到 DeepSeek</label>
+    <p class="hint">回退仅用于连接、身份验证、限流和服务故障。安全拒绝、输入错误或已经开始输出时不切换重发。</p>
+    <div class="actions"><button id="save-language-model" class="primary">保存模型设置</button><button id="refresh-language-model">刷新状态</button></div>
+    <h3>OpenAI API Key</h3><p id="model-key-status"></p>
+    <label>密钥（例如你创建的 bot）<input id="openai-api-key" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴密钥；保存后清空，不回显"></label>
+    <button id="save-model-key">加密保存密钥</button>
+    <p class="hint">仅在本机传输并用当前 Windows 用户加密保存。这里填写密钥内容，不是名称 bot；不会上传到 Git。保存和切换本身不调用模型。</p>
+    <p class="hint">OpenAI 使用 Responses API 和标准速度。档位越高，模型通常思考得更久。实际用量和费用可在“用量与连续性”查看。</p>
   </section>
   <section id="rules-panel" class="panel" hidden>
     <div class="section-heading"><div><h2>记忆如何保持鲜活</h2><p>L2 按衰减、归档和唤醒方案运行，不改写 L0 / L1。</p></div></div>

@@ -109,6 +109,7 @@ async def build_request(
     ]
     state = {"settings": {"reply": allowed, "paused": False}, "pending": number}
     main = NS(
+        models=NS(model="deepseek-flash"),
         qq_ingress=NS(current=lambda e: True),
         meter_provider=AsyncMock(),
         companion_context=AsyncMock(

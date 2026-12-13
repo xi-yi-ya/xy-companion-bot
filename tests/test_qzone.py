@@ -108,6 +108,27 @@ async def test_repeated_feed_is_read_by_model_once_and_never_becomes_user_memory
         ] == 0
 
 
+async def test_manual_read_refreshes_missing_images_on_an_old_post(store):
+    h = Harness(store)
+
+    async def review(posts):
+        result = notes(posts, interesting=bool(posts[0]["images"]))
+        if posts[0]["images"]:
+            result["items"][0]["image_description"] = "窗边有一盏灯"
+        return result
+
+    h.service.review = review
+    assert (await h.service.step(force=True))["reviewed"] == 1
+    h.now += timedelta(days=14)
+    h.posts[0]["images"] = ["https://photogzmaz.photo.store.qq.com/qzone/photo/1"]
+    assert (await h.service.step(force=True))["reviewed"] == 1
+    assert (await h.service.step(force=True))["reviewed"] == 0
+    snapshot = await store.qzone.snapshot()
+    observations = await store.qzone.recent()
+    assert observations[0]["review"]["image_description"] == "窗边有一盏灯"
+    assert not snapshot["candidates"]
+
+
 async def test_empty_feed_offline_and_busy_do_not_call_model(store):
     h = Harness(store)
     h.online = False

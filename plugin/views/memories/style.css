@@ -4,3 +4,32 @@ dialog{max-width:540px;width:calc(100% - 40px);border:1px solid var(--edge);bord
 .toggle{display:flex;gap:10px;align-items:center}.toggle input{width:18px;height:18px;margin:0;accent-color:#42694e}a{color:#42694e}dialog{max-height:90vh;overflow:auto}
 .table-wrap{overflow-x:auto;margin:16px 0}table{width:100%;border-collapse:collapse;font-size:12px}th,td{text-align:left;padding:11px 9px;border-bottom:1px solid var(--edge);white-space:nowrap}th{color:#6b806f;font-weight:500}#metrics-panel details pre{max-height:450px;overflow:auto}
 .sticker-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:16px}.sticker-preview{display:block;max-width:200px;max-height:180px;object-fit:contain;margin:8px auto}.sticker-gallery .memory-card{margin:0}.sticker-gallery button{margin:6px 4px 0 0}.actions{flex-wrap:wrap}
+
+.reasoning-control {
+  max-width: 32rem;
+  min-width: 0;
+  margin: 16px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: var(--soft);
+}
+.reasoning-control legend { padding: 0 4px; font-size: 14px; font-weight: 500; }
+.reasoning-scale {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(6.5rem, auto);
+  align-items: center;
+  gap: 2px 12px;
+}
+.reasoning-scale input[type="range"] {
+  padding: 0;
+  margin: 0;
+  height: 28px;
+  border: 0;
+  background: transparent;
+  accent-color: #678f70;
+  cursor: pointer;
+}
+.reasoning-scale input[type="range"]:focus-visible { outline: 2px solid #678f70; outline-offset: 3px; }
+.reasoning-scale output { text-align: center; }
+.reasoning-ticks { grid-column: 1; display: flex; justify-content: space-between; font-size: 11px; }

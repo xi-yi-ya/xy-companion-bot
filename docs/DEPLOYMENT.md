@@ -2,7 +2,7 @@
 
 这份指南部署的是你自己的实例：全新的数据库、默认人设，以及你自己的 DeepSeek Key 和 QQ 登录。仓库没有作者的记忆、聊天、人格数据库、模型或已登录的 QQ。
 
-目前实际验证的平台是 **Windows x64 + Python 3.12 + PostgreSQL 18**。向量检索在本地 CPU 上运行，不需要显卡。当前模型接入固定为 DeepSeek 官方 `deepseek-flash`；这不是通用的任意模型安装包。macOS/Linux、Docker 和公网多用户部署尚未做适配。
+目前实际验证的平台是 **Windows x64 + Python 3.12 + PostgreSQL 18**。向量检索在本地 CPU 上运行，不需要显卡。默认模型为 DeepSeek 官方 `deepseek-flash`，可选 OpenAI GPT-6.2 Sol 或 Astra。macOS/Linux、Docker 和公网多用户部署尚未做适配。
 
 ## 1. 准备环境
 
@@ -91,7 +91,9 @@ SELECT extversion FROM pg_extension WHERE extname = 'vector';
 
 此变量按用户选择保存在本机用户环境中，不是数据库密码的 DPAPI 文件。程序优先读取当前用户环境，再读取进程环境；也支持在 `local_config.json` 的 `deepseek_key_file` 指定自己保存的 TXT/DOCX。只选一种清晰的凭据来源即可，不把真实 Key 放进仓库。
 
-`local_config.json` 的默认 Web 端口是 `6185`；需要改端口时在首次启动前调整。当前实现启动时固定使用 `deepseek-flash`，仅改 JSON 中模型名不会切换为 GPT 或其他服务。
+`local_config.json` 的默认 Web 端口是 `6185`，需要改端口时在首次启动前调整。启动和联网工具需要 DeepSeek Key。
+
+如需使用 OpenAI，启动后在 **Bot 设置 → 语言模型** 保存 OpenAI API Key，再选择模型、思考档位和是否回退到 DeepSeek，点击「保存模型设置」。密钥用当前 Windows 用户的 DPAPI 加密保存在 `runtime/credentials/openai.dpapi`。未保存本地密钥时，程序读取进程环境变量 `OPENAI_API_KEY`。模型选择保存在 `runtime/model-settings.json`。
 
 ## 6. 下载本地模型与 Tokenizer
 

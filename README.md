@@ -1,6 +1,6 @@
 # 本地陪伴 Bot
 
-基于 [AstrBot](https://github.com/AstrBotDevs/AstrBot) v4.29.4（`61335414433db721b3f7ecc93f90deafe0a59d78`）二次开发：陪伴插件、Windows 本地启动器和本机 PostgreSQL，使用 DeepSeek API。
+基于 [AstrBot](https://github.com/AstrBotDevs/AstrBot) v4.29.4（`61335414433db721b3f7ecc93f90deafe0a59d78`）二次开发，包含陪伴插件、Windows 本地启动器和本机 PostgreSQL。默认使用 DeepSeek Flash，也可切换到 OpenAI GPT-6.2 Sol 或 Astra。
 
 **首次部署：[Windows 部署指南](docs/DEPLOYMENT.md)** · [许可证与上游说明](docs/OPEN_SOURCE.md) · [AGPL-3.0-or-later](LICENSE)
 
@@ -95,7 +95,9 @@ L1 每日候选从近 30 天按天分层抽样，每天最多 12 条、最多 36
 
 ## 上下文与费用
 
-使用官方 `deepseek-flash`，当前已核实为 DeepSeek-V4.1-Flash；模型上下文 1048576、物理最大输出 393216。项目禁用思考模式，日常回复上限 12000，整理输出 16000、连续性摘要输出 10000。以官方 JSON Tokenizer 在本机规划，实际费用采用 API usage，工具 schema、帧格式、图片开销另有预留。[完整审查、预算依据、费用情景与验证结果](docs/CONTEXT_DESIGN.md)。
+在 **Bot 设置 → 语言模型** 切换模型，下一轮生效。OpenAI 走 Responses API，可选低、中、高三档思考强度。启用回退后，遇到连接、认证、限流或部分服务故障时，Bot 可将本轮请求发给 DeepSeek。人设和历史由同一套本机 PostgreSQL 管理。**用量与连续性** 按模型展示缓存读写、推理 Token、延迟和费用估算，实际费用以服务商账单为准。
+
+默认的 `deepseek-flash` 关闭思考模式，日常回复上限 12000，整理输出 16000、连续性摘要输出 10000。以官方 JSON Tokenizer 在本机规划，工具 schema、帧格式、图片开销另有预留。[完整审查、预算依据、费用情景与验证结果](docs/CONTEXT_DESIGN.md)。
 
 近期原文随交流自然增长，观察档位为 24000 → 90000 → 240000；并不预先填满。达到 216000 后后台压缩较早历史，保留约 168000 的近期完整轮次，摘要最多 12000。连续短回复不会缩小深入交流的上下文；相隔八小时重新开始时，可在后台将旧话题整理为摘要，保留最近约 16800 原文。原始记录一直保留，模型有独立的原始历史检索工具。框架原来的二十轮裁剪被本地适配层按本插件标记绕过，上游源码未修改。
 

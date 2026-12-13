@@ -199,12 +199,20 @@ class QzoneStore:
                     inserted += 1
                 else:
                     await conn.execute(
-                        "UPDATE qzone_posts SET last_seen=%s WHERE key=%s", (now, post["key"])
+                        """UPDATE qzone_posts SET last_seen=%s,
+                           payload=CASE WHEN %s THEN jsonb_set(payload,'{images}',%s) ELSE payload END
+                           WHERE key=%s""",
+                        (now, bool(post["images"]), Jsonb(post["images"]), post["key"]),
                     )
             rows = await (
                 await conn.execute(
-                    "SELECT key,payload FROM qzone_posts WHERE account_qq=%s AND key=ANY(%s::text[]) AND reviewed=false AND (posted_at IS NULL OR posted_at>=%s) ORDER BY posted_at DESC NULLS LAST,first_seen DESC LIMIT 12",
-                    (run["account"], [post["key"] for post in posts], now - timedelta(days=7)),
+                    """SELECT payload FROM qzone_posts
+                       WHERE account_qq=%s AND key=ANY(%s::text[])
+                       AND ((NOT reviewed AND (posted_at IS NULL OR posted_at>=%s))
+                           OR (%s AND jsonb_array_length(payload->'images')>0
+                               AND COALESCE(review->>'image_description','') IN ('','未读取图片','图片未能读取，不能声称已看过')))
+                       ORDER BY posted_at DESC NULLS LAST,first_seen DESC LIMIT 12""",
+                    (run["account"], [post["key"] for post in posts], now - timedelta(days=7), run["manual"]),
                 )
             ).fetchall()
         return inserted, [row["payload"] for row in rows]
@@ -217,15 +225,21 @@ class QzoneStore:
             if (not settings["enabled"] and not run.get("manual")) or revision != run["revision"]:
                 return False
             for key, item in items.items():
+                if item["interesting"]:
+                    # Re-reading an old post for its image must not enqueue a
+                    # second or retroactive share.
+                    await conn.execute(
+                        """INSERT INTO qzone_candidates(post_key,account_qq,score,note,reason,created_at)
+                           SELECT key,account_qq,%s,%s,%s,%s FROM qzone_posts
+                           WHERE key=%s AND account_qq=%s AND NOT reviewed
+                           AND (posted_at IS NULL OR posted_at >= %s)
+                           ON CONFLICT(post_key) DO NOTHING""",
+                        (item["score"], item["note"], item["reason"], now, key, run["account"], now - timedelta(days=7)),
+                    )
                 await conn.execute(
                     "UPDATE qzone_posts SET reviewed=true,review=%s WHERE key=%s AND account_qq=%s",
                     (Jsonb(item), key, run["account"]),
                 )
-                if item["interesting"]:
-                    await conn.execute(
-                        "INSERT INTO qzone_candidates(post_key,account_qq,score,note,reason,created_at) VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(post_key) DO NOTHING",
-                        (key, run["account"], item["score"], item["note"], item["reason"], now),
-                    )
             return True
 
     async def finish(self, run, now, *, posts=0, new=0, reviewed=0, error=None, review_error=None):

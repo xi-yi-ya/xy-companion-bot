@@ -9,6 +9,7 @@ from PIL import Image
 
 from plugin.attachments import (
     AttachmentReader,
+    missed_private_qq_image,
     parse_document,
     prepare_attachments,
     save_attachments,
@@ -216,10 +217,41 @@ async def test_file_sent_image_is_recognized_and_captioned(tmp_path):
 def fake_components(monkeypatch):
     module = ModuleType("astrbot.api.message_components")
     module.Plain = lambda text: SimpleNamespace(type="plain", text=text)
-    module.Image = SimpleNamespace(
-        fromFileSystem=lambda path: SimpleNamespace(type="image", file=path, url=path)
-    )
+    def image(file, url):
+        return SimpleNamespace(type="image", file=file, url=url)
+
+    image.fromFileSystem = lambda path: image(path, path)
+    module.Image = image
     monkeypatch.setitem(sys.modules, "astrbot.api.message_components", module)
+
+
+async def test_followup_recovers_a_recent_unparsed_qq_photo(store, tmp_path, monkeypatch):
+    fake_components(monkeypatch)
+    path = tmp_path / "inbound.png"
+    Image.new("RGB", (80, 80), "red").save(path)
+    picture = await store.record("aiocqhttp", "123", "private:123", "102", "user", "[用户发送附件：图片]")
+    current = await store.record("aiocqhttp", "123", "private:123", "103", "user", "看得到吗")
+
+    async def native(action, **params):
+        assert action == "get_msg" and params == {"message_id": 102, "self_id": "456"}
+        return {"message_type": "private", "message_id": 102, "sender": {"user_id": 123},
+                "message": [{"type": "image", "data": {"file": str(path)}}]}
+
+    async def caption(local_path):
+        with Image.open(local_path) as image:
+            assert image.getpixel((0, 0)) == (255, 0, 0)
+        return "红色图片"
+
+    event = SimpleNamespace(
+        get_sender_id=lambda: "123", get_self_id=lambda: "456",
+        get_platform_name=lambda: "aiocqhttp", bot=SimpleNamespace(call_action=native),
+        message_obj=SimpleNamespace(message=[], self_id="456"), message_str="看得到吗",
+    )
+    recovered, source = await missed_private_qq_image(store.pool, event, current)
+    items = await prepare_attachments(recovered, AttachmentReader(tmp_path / "cache"), caption, None)
+    await save_attachments(store.pool, source["id"], items)
+    assert source["id"] == picture["id"] and items[0]["text"] == "红色图片"
+    assert await missed_private_qq_image(store.pool, event, current) is None
 
 
 async def test_web_and_qq_prepare_share_parser_and_replace_remote_components(tmp_path, monkeypatch):

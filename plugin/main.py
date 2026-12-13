@@ -26,6 +26,7 @@ from .attachments import (
     DATA_RULE,
     AttachmentReader,
     component_kind,
+    missed_private_qq_image,
     prepare_attachments,
     render,
     save_attachments,
@@ -37,6 +38,7 @@ from .followup import FOLLOWUP_PROMPT
 from .group_scan import GroupScanner
 from .memory import TZ, MemoryStore, level
 from .message_sources import event_source
+from .model_router import ModelRouter
 from .persona import L0_FIELDS, L1_FIELDS, build_system_prompt, traits_hash
 from .persona_requests import (
     PERSONA_TOOL_RULE,
@@ -121,6 +123,7 @@ class CompanionMemory(Star):
             Path(os.environ.get("ASTRBOT_ROOT", ".")) / "attachments"
         )
         self.usage = UsageRecorder(self.store.pool, self.store.policy)
+        self.models = ModelRouter(self.usage)
         self.qq = QQBridge(os.environ.get("COMPANION_QQ_DIR", "qq"), self.store.pool)
         self.qq_agent = QQAgent(
             self.store.pool,
@@ -175,6 +178,9 @@ class CompanionMemory(Star):
             ("invalidate", self.page_invalidate, ["POST"]),
             ("settings", self.page_settings, ["GET"]),
             ("settings", self.save_settings, ["POST"]),
+            ("models", self.page_models, ["GET"]),
+            ("models", self.save_models, ["POST"]),
+            ("models/key", self.save_model_key, ["POST"]),
             ("budgets", self.save_budgets, ["POST"]),
             ("persona", self.page_persona, ["GET"]),
             ("persona/policy", self.save_persona_policy, ["POST"]),
@@ -262,6 +268,7 @@ class CompanionMemory(Star):
             )
             provider.provider_config["max_context_tokens"] = 1048576
             self.usage.install(provider)
+            self.models.install(provider)
 
     async def terminate(self):
         self.ready = False
@@ -279,6 +286,7 @@ class CompanionMemory(Star):
                 await self.task
             except asyncio.CancelledError:
                 pass
+        await self.models.close()
         self.usage.uninstall()
         await self.store.close()
 
@@ -576,6 +584,14 @@ L0字段：name,personality,speech_style,boundaries,worldview；L1字段：addre
 
             batch = event.get_extra("companion_batch")
             inputs = [(e.event, e.row) for e in batch] if batch else [(snapshot(event), msg)]
+            if (
+                event.get_platform_name() == "aiocqhttp"
+                and event.is_private_chat()
+                and not any(component_kind(c) in ("image", "reply") for c in components)
+            ):
+                missed = await missed_private_qq_image(self.store.pool, event, inputs[0][1])
+                if missed:
+                    inputs.insert(0, missed)
             combined, blocks = [], []
             with self.activity.working("正在读取你发来的内容"):
                 async with asyncio.timeout(240):
@@ -631,7 +647,14 @@ L0字段：name,personality,speech_style,boundaries,worldview；L1字段：addre
         msg = event.get_extra("companion_message")
         if not msg:
             return
-        SCOPE.set({"category": "chat", "person_id": msg["person_id"], "message_id": msg["id"]})
+        SCOPE.set(
+            {
+                "turn_id": f"chat:{msg['id']}",
+                "category": "chat",
+                "person_id": msg["person_id"],
+                "message_id": msg["id"],
+            }
+        )
         await self.meter_provider()
         system, memory, history, _ = await self.companion_context(
             msg, before_id=event.get_extra("companion_before_id")
@@ -642,7 +665,7 @@ L0字段：name,personality,speech_style,boundaries,worldview；L1字段：addre
             policy["retrieval_budget"],
         )
         req.contexts = history
-        req.model = "deepseek-flash"
+        req.model = self.models.model
         req.system_prompt = system
         # Prefix caching includes the whole conversation. Keep per-turn state
         # after stable history, still in the trusted system role.
@@ -1301,7 +1324,8 @@ L0字段：name,personality,speech_style,boundaries,worldview；L1字段：addre
 
     @filter.llm_tool(name="companion_search_history")
     async def search_history(self, event: AstrMessageEvent, query: str):
-        """Search original conversation records, including unextracted events and exact quotes.
+        """Search original conversation records. Read context_before, the matched content,
+        and context_after in that order. Adjacent material belongs to the same conversation.
 
         Args:
             query(string): Specific keywords, names or phrases from the past conversation being recalled.
@@ -1312,7 +1336,11 @@ L0字段：name,personality,speech_style,boundaries,worldview；L1字段：addre
             return "[]"
         event.set_extra("companion_retrieval_budget", 0)
         result = json.dumps(
-            await self.store.search_history(msg["person_id"], query, remaining), ensure_ascii=False
+            await self.store.search_history(
+                msg["person_id"], query, remaining,
+                before_id=event.get_extra("companion_before_id") or msg["id"],
+            ),
+            ensure_ascii=False,
         )
         event.set_extra("companion_retrieval_budget", max(0, remaining - tokens(result)))
         return result
@@ -1449,10 +1477,46 @@ L0字段：name,personality,speech_style,boundaries,worldview；L1字段：addre
                 "pid": os.getpid(),
                 "ready": self.ready and database and self.store.embedder is not None,
                 "database": database,
-                "model": provider.meta().model if provider else self.provider_id,
+                "model": self.models.model if provider else self.provider_id,
                 "bot_name": name,
             }
         )
+
+    async def page_models(self):
+        return json_response(
+            {
+                **self.models.settings.public(),
+                "active_model": self.models.model,
+                "inflight": self.models.inflight,
+                "last_fallback": self.models.last_fallback,
+            }
+        )
+
+    async def save_models(self):
+        try:
+            if self.models.inflight or self.activity.snapshot()["busy"]:
+                raise ValueError("当前有对话或后台任务，请等待完成后切换")
+            result = self.models.settings.save(await request.json(default={}))
+            return json_response({**result, "saved": True, "active_model": self.models.model})
+        except ValueError as exc:
+            return json_response({"status": "error", "message": str(exc)})
+
+    async def save_model_key(self):
+        try:
+            if self.models.inflight or self.activity.snapshot()["busy"]:
+                raise ValueError("当前有对话或后台任务，请等待完成后保存")
+            payload = await request.json(default={})
+            if not isinstance(payload, dict) or set(payload) != {"api_key"}:
+                raise ValueError("密钥提交字段无效")
+            self.models.settings.save_key(payload["api_key"])
+            if self.models.openai:
+                await self.models.openai.client.close()
+                self.models.openai = None
+            return json_response({"saved": True, "openai_key_configured": True})
+        except ValueError as exc:
+            return json_response({"status": "error", "message": str(exc)})
+        except Exception:
+            return json_response({"status": "error", "message": "密钥加密保存失败；未返回密钥内容"})
 
     async def page_metrics(self):
         data = await self.usage.metrics()
@@ -1867,7 +1931,7 @@ L0字段：name,personality,speech_style,boundaries,worldview；L1字段：addre
                     image = await self.attachments.read(
                         "qzone-image.jpg", [post["images"][0]], caption
                     )
-                    if image["status"] == "ok":
+                    if image["status"] == "ready" and image["text"].strip():
                         item["image_description"] = image["text"]
                     else:
                         item["image_description"] = "图片未能读取，不能声称已看过"
@@ -2403,7 +2467,7 @@ L0字段：name,personality,speech_style,boundaries,worldview；L1字段：addre
             {
                 "settings": settings,
                 "memory_instructions": MEMORY_INSTRUCTIONS,
-                "model": provider.meta().model if provider else self.provider_id,
+                "model": self.models.model if provider else self.provider_id,
                 "rules": {
                     "initial_level": 10,
                     "decay_hours": 48,

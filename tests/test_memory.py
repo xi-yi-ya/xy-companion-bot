@@ -5,6 +5,7 @@ import pytest
 
 from plugin.embeddings import LocalEmbedding
 from plugin.memory import TZ, level
+from plugin.recall import PARENT_CHARS
 
 
 async def seed(
@@ -210,6 +211,56 @@ async def test_real_vector_semantics_and_archived_lookup(store):
             ).fetchone()
         )["n"]
     assert dimensions == 512
+
+
+async def test_small_semantic_hit_expands_five_parents_in_search_and_chat(store):
+    class FakeEncoder:
+        model_id = "test-512"
+
+        async def encode(self, texts):
+            return [
+                ([1.0, 0.0] if "秘密信号" in text or text == "抽象线索" else [0.0, 1.0])
+                + [0.0] * 510
+                for text in texts
+            ]
+
+    blocks = [str(i) * PARENT_CHARS for i in range(7)]
+    blocks[3] = "3" * 400 + "秘密信号" + "3" * (PARENT_CHARS - 404)
+    content = "".join(blocks)
+    msg = await store.record("webchat", "owner", "web:one", "legacy", "user", "初始化旧记忆")
+    async with store.pool.connection() as conn:
+        row = await (
+            await conn.execute(
+                """INSERT INTO memories(person_id,content,kind,last_user_mentioned_at)
+                VALUES(%s,%s,'ordinary',now()) RETURNING id""",
+                (msg["person_id"], content),
+            )
+        ).fetchone()
+    mid = row["id"]
+    store.embedder = FakeEncoder()
+    assert await store.backfill_vectors() == 1
+    async with store.pool.connection() as conn:
+        await conn.execute("UPDATE memory_chunks SET parent_block=NULL WHERE memory_id=%s", (mid,))
+    assert await store.backfill_vectors() == 1
+    assert await store.backfill_vectors() == 0
+    async with store.pool.connection() as conn:
+        chunk = await (
+            await conn.execute(
+                "SELECT parent_block FROM memory_chunks WHERE memory_id=%s AND content LIKE %s",
+                (mid, "%秘密信号%"),
+            )
+        ).fetchone()
+    assert chunk["parent_block"] == 3
+
+    match = (await store.search(msg["person_id"], "抽象线索"))[0]
+    assert match["id"] == mid
+    assert match["content"] == "".join(blocks[1:6])
+    assert (match["source_start"], match["source_end"]) == (900, 5400)
+    current = await store.record("webchat", "owner", "web:one", "hit", "user", "抽象线索")
+    injected, _ = await store.context(current["person_id"], current)
+    assert "".join(blocks[1:6]) in injected and blocks[6] not in injected
+    narrow = (await store.search(msg["person_id"], "抽象线索", budget=180))[0]
+    assert "秘密信号" in narrow["content"] and blocks[1] not in narrow["content"]
 
 
 async def test_persona_settings_persist_and_reject_invalid_changes(store):

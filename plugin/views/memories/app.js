@@ -1,3 +1,4 @@
+import {initModelsUI,renderModelUsage} from "./models_ui.js";
 const bridge=window.AstrBotPluginView;
 const $=id=>document.getElementById(id);
 await bridge.ready();
@@ -171,7 +172,7 @@ setInterval(async()=>{if($('qq-panel').hidden||qqPolling)return;qqPolling=true;t
 function table(target,headers,rows){const t=document.createElement('table'),head=document.createElement('tr');for(const h of headers)head.append(node('th',h));t.append(head);for(const values of rows){const tr=document.createElement('tr');for(const value of values)tr.append(node('td',value));t.append(tr);}$(target).replaceChildren(t);}
 function number(value){return value==null?'—':Number(value).toLocaleString('zh-CN',{maximumFractionDigits:0});}
 function dollars(low,high){return low==null?'—':`$${Number(low).toFixed(4)}${Math.abs(Number(high)-Number(low))>.00001?'～$'+Number(high).toFixed(4):''}`;}
-async function loadMetrics(){const data=unwrap(await bridge.apiGet('metrics',{person:current}));$('usage-totals').textContent=`已记录 ${data.context_health.builds} 次上下文构建，静默截断 ${data.context_health.silent_truncations} 次。${data.monthly.length?'费用为 API 用量按已核实价格计算的估算，缺失 usage 会单独标记。':'尚无新调用，之后会显示 API 返回的真实统计。'}`;
+async function loadMetrics(){const data=unwrap(await bridge.apiGet('metrics',{person:current}));renderModelUsage(data,{table,dollars});$('usage-totals').textContent=`已记录 ${data.context_health.builds} 次上下文构建，静默截断 ${data.context_health.silent_truncations} 次。${data.monthly.length?'费用为 API 用量按已核实价格计算的估算，缺失 usage 会单独标记。':'尚无新调用，之后会显示 API 返回的真实统计。'}`;
 table('usage-monthly',['月份','调用','输入','输出','缓存命中率','费用估算','缺失用量'],data.monthly.map(r=>[r.month,r.calls,number(r.input_tokens),number(r.output_tokens),r.input_tokens?(100*r.cache_hit_tokens/r.input_tokens).toFixed(1)+'%':'—',dollars(r.usd_low,r.usd_high),r.missing_usage]));
 table('usage-web',['月份','搜索 / 读网页成功次数','费用估算'],data.web_fees_monthly.map(r=>[r.month,r.billable_calls,dollars(r.usd,r.usd)]));
 table('usage-daily',['日期','分类','调用','输入 / 输出','缓存 Token','总耗时 / 首 Token','费用估算','缺失用量 / 输出截断'],data.daily.map(r=>[r.day,r.category,r.calls,number(r.input_tokens)+' / '+number(r.output_tokens),number(r.cache_hit_tokens),number(r.latency_ms)+' / '+number(r.first_token_ms)+' ms',dollars(r.usd_low,r.usd_high),r.missing_usage+' / '+r.output_truncations]));
@@ -209,3 +210,5 @@ $('upload-qq-asset').onclick=()=>busy($('upload-qq-asset'),async()=>{const f=$('
 try{await Promise.all([loadSettings(),loadMemories()]);await Promise.all([loadPersona(),loadWeb(),loadMetrics(),loadQQ(),loadQQChat(),loadRhythm(),loadContact(),loadQzone(),loadPublication(),loadQQAgent()]);notice('人设、习惯与记忆已从本地数据库载入。');}catch(e){notice(e.message,true);}
 const {initQQCustomUI}=await import('./qq_custom_ui.js');
 try{await initQQCustomUI({bridge,unwrap,node,busy,notice,askConfirmation});}catch(e){notice('QQ 外观与表情载入失败：'+e.message,true);}
+
+try{await initModelsUI({bridge,unwrap,node,busy,notice,table,dollars});}catch(e){notice("语言模型设置载入失败："+e.message,true);}

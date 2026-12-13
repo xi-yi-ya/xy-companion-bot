@@ -25,7 +25,9 @@ def context_limit_error(exc):
 
 @contextmanager
 def usage_scope(category, **metadata):
-    token = SCOPE.set({**SCOPE.get(), **metadata, "category": category})
+    token = SCOPE.set(
+        {"turn_id": uuid.uuid4().hex, **SCOPE.get(), **metadata, "category": category}
+    )
     try:
         yield
     finally:
@@ -77,8 +79,12 @@ class UsageRecorder:
             **raw,
             "offered_tools": scope.get("offered_tools", []),
             "network_route": scope.get("network_route"),
+            "turn_id": scope.get("turn_id"),
+            "fallback_reason": scope.get("fallback_reason"),
         }
         low, high = cost_range(hit, miss, out, start) if inp is not None else (None, None)
+        if "companion_metering" in raw:
+            low = high = raw["companion_metering"]["cost_usd"]
         choices = getattr(result, "choices", None) or []
         reason = getattr(choices[0], "finish_reason", None) if choices else None
         async with self.pool.connection() as conn:
@@ -92,7 +98,7 @@ class UsageRecorder:
                     scope.get("person_id"),
                     scope.get("message_id"),
                     scope.get("category", "native_other"),
-                    getattr(result, "model", "deepseek-flash"),
+                    getattr(result, "model", scope.get("model", "deepseek-flash")),
                     getattr(result, "id", None),
                     start,
                     inp,
@@ -109,6 +115,11 @@ class UsageRecorder:
                     Jsonb(raw),
                 ),
             )
+
+    def install_responses(self, provider):
+        from .responses_usage import install_responses
+
+        install_responses(self, provider)
 
     def install(self, provider):
         handler = getattr(provider, "_handle_api_error", None)
@@ -169,6 +180,9 @@ class UsageRecorder:
             extra["thinking"] = {"type": "disabled"}
             kwargs.update(max_tokens=maximum, extra_body=extra)
             kwargs["model"] = "deepseek-flash"
+            buffered_stream = not kwargs.get("stream") and hasattr(provider, "provider_config")
+            if buffered_stream:
+                kwargs["stream"] = True
             if kwargs.get("stream"):
                 kwargs["stream_options"] = {
                     **(kwargs.get("stream_options") or {}),
@@ -261,6 +275,13 @@ class UsageRecorder:
                         planned,
                     )
 
+            if buffered_stream:
+                from openai.lib.streaming.chat._completions import ChatCompletionStreamState
+
+                state = ChatCompletionStreamState()
+                async for chunk in stream():
+                    state.handle_chunk(chunk)
+                return state.current_completion_snapshot
             return stream()
 
         resource.create = create
@@ -271,6 +292,22 @@ class UsageRecorder:
 
     async def metrics(self):
         async with self.pool.connection() as conn:
+            recent_calls = await (
+                await conn.execute("""SELECT id,model,category,message_id,request_id,started_at,
+                input_tokens,output_tokens,cache_hit_tokens,first_token_ms,latency_ms,
+                estimated_usd_low,estimated_usd_high,error,finish_reason,
+                usage->'companion_metering' AS metering,usage->>'turn_id' AS turn_id,
+                usage->>'fallback_reason' AS fallback_reason
+                FROM api_usage ORDER BY started_at DESC LIMIT 60""")
+            ).fetchall()
+            rounds = await (
+                await conn.execute("""SELECT coalesce(usage->>'turn_id',id::text) AS turn_id,
+                max(started_at) AS started_at, string_agg(DISTINCT model,', ') AS models,
+                count(*) AS calls, sum(estimated_usd_low) AS usd_low,sum(estimated_usd_high) AS usd_high,
+                count(*) FILTER(WHERE estimated_usd_low IS NULL) AS unknown_cost_calls
+                FROM api_usage GROUP BY coalesce(usage->>'turn_id',id::text)
+                ORDER BY max(started_at) DESC LIMIT 30""")
+            ).fetchall()
             daily = await (
                 await conn.execute("""SELECT (started_at AT TIME ZONE 'Asia/Shanghai')::date AS day,
               category,count(*) AS calls,sum(input_tokens) AS input_tokens,sum(output_tokens) AS output_tokens,
@@ -310,6 +347,8 @@ class UsageRecorder:
             json.dumps(
                 {
                     "daily": daily,
+                    "recent_calls": recent_calls,
+                    "rounds": rounds,
                     "monthly": monthly,
                     "context_health": health,
                     "web_fees_monthly": web_fees,

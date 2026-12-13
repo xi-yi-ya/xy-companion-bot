@@ -150,6 +150,7 @@ CREATE TABLE IF NOT EXISTS memory_chunks(
     chunk_no integer NOT NULL,content text NOT NULL,embedding public.vector(512) NOT NULL,
     embedding_model text NOT NULL,PRIMARY KEY(memory_id,chunk_no)
 );
+ALTER TABLE memory_chunks ADD COLUMN IF NOT EXISTS parent_block integer;
 CREATE TABLE IF NOT EXISTS memory_sources (
     memory_id bigint NOT NULL REFERENCES memories(id),
     message_id bigint NOT NULL REFERENCES messages(id),

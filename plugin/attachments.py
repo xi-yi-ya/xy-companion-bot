@@ -1,6 +1,7 @@
 """Shared local attachment ingestion for QQ and Web; extracted data stays in PG."""
 
 import asyncio
+import copy
 import hashlib
 import json
 import re
@@ -297,6 +298,54 @@ async def save_attachments(pool, message_id, items):
 def component_kind(component):
     kind = getattr(component, "type", "")
     return str(getattr(kind, "value", kind)).lower()
+
+
+async def missed_private_qq_image(pool, event, source):
+    """Recover the previous photo if a follow-up arrived before it was parsed."""
+    from astrbot.api.message_components import Image as ImageComponent
+
+    async with pool.connection() as conn:
+        previous = await (
+            await conn.execute(
+                """SELECT p.* FROM (
+                     SELECT id, event_id, role, content, created_at FROM messages
+                     WHERE conversation_id=%s AND id<%s ORDER BY id DESC LIMIT 1
+                   ) p
+                   WHERE p.role='user' AND p.content LIKE %s
+                   AND p.created_at >= %s - interval '2 minutes'
+                   AND NOT EXISTS (SELECT 1 FROM message_attachments WHERE message_id=p.id)""",
+                (source["conversation_id"], source["id"], "%[用户发送附件：图片]%", source["created_at"]),
+            )
+        ).fetchone()
+    if not previous or not re.fullmatch(r"-?[0-9]{1,20}", previous["event_id"]):
+        return None
+    try:
+        async with asyncio.timeout(8):
+            original = await event.bot.call_action(
+                "get_msg", message_id=int(previous["event_id"]), self_id=str(event.get_self_id())
+            )
+        if (
+            original.get("message_type") != "private"
+            or str(original.get("message_id")) != previous["event_id"]
+            or str((original.get("sender") or {}).get("user_id")) != str(event.get_sender_id())
+        ):
+            return None
+        components = [
+            ImageComponent(file=data.get("file"), url=data.get("url"))
+            for part in original.get("message", [])
+            if part.get("type") == "image" and (data := part.get("data"))
+        ]
+    except Exception:
+        # Follow-up text must still go through if media history is unavailable.
+        return None
+    if not components:
+        return None
+    recovered = copy.copy(event)
+    recovered.message_obj = copy.copy(event.message_obj)
+    recovered.message_obj.message = components
+    recovered.message_obj.raw_message = original
+    recovered.message_str = ""
+    return recovered, {**previous, "person_id": source["person_id"]}
 
 
 def card_links(value):

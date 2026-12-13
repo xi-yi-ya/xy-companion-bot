@@ -41,7 +41,10 @@ def trusted_image(url):
         and (parsed.port in (None, 80, 443))
         and any(
             host == d or host.endswith("." + d)
-            for d in ("qpic.cn", "qlogo.cn", "gtimg.cn", "photo.qq.com", "qzone.qq.com")
+            for d in (
+                "qpic.cn", "qlogo.cn", "gtimg.cn", "photo.qq.com",
+                "photo.store.qq.com", "qzone.qq.com",
+            )
         )
     )
 

@@ -146,6 +146,27 @@ async def test_raw_history_ranks_old_exact_quotes_before_recent_generic_matches(
     assert "紫色陶罐" in rows[0]["content"]
 
 
+async def test_raw_history_returns_two_blocks_each_side_without_crossing_scope(store):
+    async def record(i, text, conversation="source"):
+        return await store.record("validation", "context", conversation, str(i), "user", text)
+
+    before = await record(1, "提到门口")
+    cross = await record(2, "另一个会话的秘密", "other")
+    second = await record(3, "拿了伞")
+    match_text = "天" * 900 + "上楼到了门口，暗号是白鸟。" + "地" * 900
+    match = await record(4, match_text)
+    after = await record(5, "后来下雨了")
+    current = await record(6, "请找暗号是白鸟")
+    rows = await store.search_history(match["person_id"], "暗号是白鸟", before_id=current["id"])
+    assert len(rows) == 1 and rows[0]["id"] == match["id"]
+    item = rows[0]
+    assert item["content"] == match_text[900:1800]
+    assert [b["id"] for b in item["context_before"]] == [second["id"], match["id"]]
+    assert [b["id"] for b in item["context_after"]] == [match["id"], after["id"]]
+    all_visible = item["context_before"] + [item] + item["context_after"]
+    assert {before["id"], cross["id"], current["id"]}.isdisjoint(r["id"] for r in all_visible)
+
+
 async def test_long_daily_message_is_split_with_original_quote_validation(store):
     await small_policy(store, daily_input=4096, daily_known=512)
     content = "今天我们一起讨论旅行路线和见面安排，之后还要继续确定。" * 1500

@@ -353,7 +353,13 @@ async def test_startup_overdue_has_grace_period(store):
     assert (await store.contact.snapshot())["state"]["due_at"] == now + timedelta(minutes=2)
 
 
-async def test_contact_uses_latest_full_dialog_and_archive_without_reinforcement(store):
+@pytest.mark.parametrize(
+    "current_text, expected_label",
+    [("我们下次继续聊", "相关旧事"), ("今天下雨了", "偶然回忆")],
+)
+async def test_contact_uses_latest_full_dialog_and_archive_without_reinforcement(
+    store, current_text, expected_label
+):
     old = BASE - timedelta(days=9)
     evidence = await user(store, old)
 
@@ -369,7 +375,9 @@ async def test_contact_uses_latest_full_dialog_and_archive_without_reinforcement
         ]
 
     await store.consolidate(OWNER, old.date(), extract)
-    current = await user(store)
+    current = await store.record(
+        "webchat", "owner", "test:contact", "recent_user", "user", current_text, BASE
+    )
     await store.record(
         "webchat", "owner", "test:contact", "recent_bot", "assistant", "好，我们聊到一半。", BASE
     )
@@ -380,7 +388,8 @@ async def test_contact_uses_latest_full_dialog_and_archive_without_reinforcement
     assert source["id"] == current["id"]
     assert history[-2]["role"] == "user" and current["content"] in history[-2]["content"]
     assert history[-1]["role"] == "assistant" and "聊到一半" in history[-1]["content"]
-    assert "偶然回忆" in memory
+    assert memory.startswith(expected_label)
+    assert memory.count(evidence["content"]) == 1
     archived = (await store.memories(OWNER))[0]
     assert archived["status"] == "archived" and archived["last_user_mentioned_at"] == old
     profile = await store.personas.profile()
@@ -390,6 +399,7 @@ async def test_contact_uses_latest_full_dialog_and_archive_without_reinforcement
             await conn.execute("SELECT * FROM context_runs ORDER BY id DESC LIMIT 1")
         ).fetchone()
     assert context["message_id"] == current["id"] and context["details"]["purpose"] == "proactive"
+    assert context["random_memory_id"] == archived["id"]
 
 
 @pytest.mark.parametrize(

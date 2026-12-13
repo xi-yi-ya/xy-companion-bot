@@ -19,6 +19,15 @@ from .proactive import DEFAULT_CONTACT, ContactStore
 from .qq_policy import DEFAULT_QQ_CHAT, QQChatPolicy
 from .qzone import DEFAULT_QZONE, QzoneStore
 from .qzone_publish import DEFAULT_PUBLICATION, PublicationStore
+from .recall import (
+    NEIGHBORS,
+    PARENT_CHARS,
+    history_block,
+    locate,
+    memory_window,
+    side_blocks,
+    small_chunks,
+)
 from .settings import DEFAULT_SETTINGS, validate_settings
 from .token_counting import split_text, tokens
 
@@ -142,7 +151,13 @@ class MemoryStore:
         async with self.pool.connection() as conn:
             rows = await (
                 await conn.execute(
-                    "SELECT id,content FROM memories WHERE status<>'invalid' AND (embedding IS NULL OR embedding_model IS DISTINCT FROM %s OR NOT EXISTS(SELECT 1 FROM memory_chunks WHERE memory_id=memories.id AND embedding_model=%s)) ORDER BY id LIMIT 100",
+                    """SELECT id,content FROM memories
+                    WHERE status<>'invalid' AND content<>'' AND (
+                        embedding IS NULL OR embedding_model IS DISTINCT FROM %s OR NOT EXISTS(
+                            SELECT 1 FROM memory_chunks WHERE memory_id=memories.id
+                            AND chunk_no=0 AND embedding_model=%s AND parent_block IS NOT NULL
+                        )
+                    ) ORDER BY id LIMIT 100""",
                     (self.embedder.model_id, self.embedder.model_id),
                 )
             ).fetchall()
@@ -150,32 +165,40 @@ class MemoryStore:
             prepared = await self.prepare_chunks([r["content"] for r in rows])
             async with self.pool.connection() as conn:
                 for row in rows:
-                    vector = prepared[row["content"]][0][1]
-                    await conn.execute(
-                        "UPDATE memories SET embedding=%s::public.vector,embedding_model=%s WHERE id=%s",
-                        (json.dumps(vector), self.embedder.model_id, row["id"]),
+                    chunks = prepared[row["content"]]
+                    updated = await conn.execute(
+                        """UPDATE memories SET embedding=%s::public.vector,embedding_model=%s
+                        WHERE id=%s AND content=%s AND status<>'invalid'""",
+                        (
+                            json.dumps(chunks[0][2]),
+                            self.embedder.model_id,
+                            row["id"],
+                            row["content"],
+                        ),
                     )
-                    await self.write_chunks(conn, row["id"], prepared[row["content"]])
+                    if updated.rowcount:
+                        await self.write_chunks(conn, row["id"], chunks)
         return len(rows)
 
     async def prepare_chunks(self, contents):
         pairs = [
-            (text, text[offset : offset + 360])
-            for text in contents
-            for offset in range(0, len(text), 300)
+            (text, part, parent)
+            for text in dict.fromkeys(contents)
+            for _, part, parent in small_chunks(text)
         ]
-        encoded = await self.embedder.encode([part for _, part in pairs])
+        encoded = await self.embedder.encode([part for _, part, _ in pairs])
         values = {text: [] for text in contents}
-        for (text, part), vector in zip(pairs, encoded, strict=True):
-            values[text].append((part, vector))
+        for (text, part, parent), vector in zip(pairs, encoded, strict=True):
+            values[text].append((part, parent, vector))
         return values
 
     async def write_chunks(self, conn, memory_id, chunks):
         await conn.execute("DELETE FROM memory_chunks WHERE memory_id=%s", (memory_id,))
-        for i, (text, vector) in enumerate(chunks):
+        for i, (text, parent, vector) in enumerate(chunks):
             await conn.execute(
-                "INSERT INTO memory_chunks(memory_id,chunk_no,content,embedding,embedding_model) VALUES(%s,%s,%s,%s::public.vector,%s)",
-                (memory_id, i, text, json.dumps(vector), self.embedder.model_id),
+                """INSERT INTO memory_chunks(memory_id,chunk_no,content,embedding,embedding_model,parent_block)
+                VALUES(%s,%s,%s,%s::public.vector,%s,%s)""",
+                (memory_id, i, text, json.dumps(vector), self.embedder.model_id, parent),
             )
 
     async def record(
@@ -323,10 +346,17 @@ class MemoryStore:
             if vector is not None:
                 data = await (
                     await conn.execute(
-                        f"""SELECT {fields},GREATEST(CASE WHEN embedding IS NULL THEN 0 ELSE 1-(embedding OPERATOR(public.<=>) %s::public.vector) END,
-                        COALESCE((SELECT max(1-(chunk.embedding OPERATOR(public.<=>) %s::public.vector)) FROM memory_chunks chunk WHERE chunk.memory_id=memories.id AND chunk.embedding_model=%s),0)) AS similarity
-                    FROM memories WHERE person_id=%s AND status<>'invalid' ORDER BY similarity DESC LIMIT %s""",
+                        f"""SELECT {fields},hit.chunk_no,
+                            COALESCE(1-hit.distance,CASE WHEN embedding_model=%s
+                                THEN 1-(embedding OPERATOR(public.<=>) %s::public.vector) END,0) AS similarity
+                        FROM memories LEFT JOIN LATERAL (
+                            SELECT chunk_no,embedding OPERATOR(public.<=>) %s::public.vector AS distance
+                            FROM memory_chunks WHERE memory_id=memories.id AND embedding_model=%s
+                            ORDER BY distance,chunk_no LIMIT 1
+                        ) hit ON true WHERE person_id=%s AND status<>'invalid'
+                        ORDER BY similarity DESC, id DESC LIMIT %s""",
                         (
+                            self.embedder.model_id,
                             json.dumps(vector),
                             json.dumps(vector),
                             self.embedder.model_id,
@@ -372,7 +402,9 @@ class MemoryStore:
             score = (
                 0.62 * similarity + 0.22 * lexical + 0.1 * importance + 0.06 * math.exp(-age / 30)
             )
-            ranked.append({**row, "score": score, "lexical": lexical})
+            semantic_chunk = row.get("chunk_no") if similarity >= 0.43 else None
+            hit = locate(row["content"], query.strip(), query_terms, semantic_chunk)
+            ranked.append({**row, "score": score, "lexical": lexical, "hit": hit})
         return sorted(ranked, key=lambda r: (r["score"], r["id"]), reverse=True)
 
     async def context(
@@ -401,7 +433,9 @@ class MemoryStore:
         categories = [
             (
                 "偶然回忆：无关就忽略，不必说起",
-                [random_mem] if random_mem else [],
+                [random_mem]
+                if random_mem and all(r["id"] != random_mem["id"] for r in candidates)
+                else [],
                 policy["random_budget"],
             ),
             ("核心事实", [r for r in candidates if r["kind"] == "core"], policy["core_budget"]),
@@ -425,20 +459,35 @@ class MemoryStore:
             for row in rows:
                 if row["id"] in selected:
                     continue
-                line = f"{label} [{row['id']}] {row['content']}"
-                size = tokens(line) + 8
                 remaining = min(cap - used, budget - cost)
-                if row is random_mem and size > remaining and remaining >= 100:
+                if remaining <= 0:
+                    break
+                prefix = f"{label} [{row['id']}] "
+                content = row["content"]
+                is_excerpt = False
+                if (
+                    row is random_mem
+                    and tokens(prefix + content) + 8 > remaining
+                    and remaining >= 100
+                ):
                     prefix = f"{label} [{row['id']}] （节选，可检索全文）"
-                    fragment = split_text(row["content"], max(1, remaining - tokens(prefix) - 16))[
-                        0
-                    ]
-                    line = prefix + fragment
-                    size = tokens(line) + 8
-                    excerpts.append(row["id"])
+                    content = split_text(content, max(1, remaining - tokens(prefix) - 16))[0]
+                    is_excerpt = True
+                elif "hit" in row:
+                    start, end = memory_window(
+                        content, row["hit"], max(1, remaining - tokens(prefix) - 24)
+                    )
+                    is_excerpt = start > 0 or end < len(content)
+                    if is_excerpt:
+                        prefix += "（相关节选）"
+                    content = content[start:end]
+                line = prefix + content
+                size = tokens(line) + 8
                 if used + size > cap or cost + size > budget:
                     continue
                 selected.append(row["id"])
+                if is_excerpt:
+                    excerpts.append(row["id"])
                 blocks.append(line)
                 used += size
                 cost += size
@@ -481,14 +530,21 @@ class MemoryStore:
         result = []
         used = 0
         for row in rows[:limit]:
-            item = {k: row[k] for k in ("id", "content", "status", "kind", "score")}
+            item = {k: row[k] for k in ("id", "status", "kind", "score")}
+            available = budget - used - tokens(json.dumps(item, ensure_ascii=False)) - 32
+            if available <= 0:
+                break
+            start, end = memory_window(row["content"], row["hit"], available)
+            item["content"] = row["content"][start:end]
+            if start > 0 or end < len(row["content"]):
+                item.update(excerpt=True, source_start=start, source_end=end)
             cost = tokens(json.dumps(item, ensure_ascii=False)) + 2
             if used + cost <= budget:
                 result.append(item)
                 used += cost
         return result
 
-    async def search_history(self, person, query, budget=12000):
+    async def search_history(self, person, query, budget=12000, *, before_id=None):
         keywords = sorted(terms(query), key=lambda term: (-len(term), term))[:32]
         if isinstance(query, str) and len(query.strip()) >= 2:
             keywords = list(dict.fromkeys([query.strip(), *keywords]))[:33]
@@ -503,43 +559,92 @@ class MemoryStore:
                 )
 
             patterns = [like_literal(k) for k in keywords]
+            cutoff = before_id if before_id is not None else 2**63 - 1
             rows = await (
                 await conn.execute(
                     """SELECT id,role,content,created_at,conversation_id,
                     (CASE WHEN content ILIKE %s THEN 100 ELSE 0 END +
                     (SELECT count(*) FROM unnest(%s::text[]) AS needle WHERE content ILIKE needle)) AS match_score
-                    FROM message_context WHERE person_id=%s AND EXISTS(
+                    FROM message_context WHERE person_id=%s AND id<%s AND EXISTS(
                     SELECT 1 FROM unnest(%s::text[]) AS needle WHERE content ILIKE needle)
                     ORDER BY match_score DESC,id DESC LIMIT 120""",
-                    (like_literal(query.strip()), patterns, person, patterns),
+                    (like_literal(query.strip()), patterns, person, cutoff, patterns),
                 )
             ).fetchall()
-        out = []
-        used = 0
-        for row in rows:
-            item = {**row, "created_at": str(row["created_at"])}
-            if tokens(item["content"]) > min(3000, max(1, budget - used - 200)):
-                content = item["content"]
-                positions = [
-                    content.lower().find(k.lower())
-                    for k in keywords
-                    if k.lower() in content.lower()
-                ]
-                offset = max(0, min(positions, default=0) - 1000)
-                fragment = content[offset : offset + 5000]
-                fragment = split_text(fragment, max(100, min(3000, budget - used - 200)))[0]
-                item.update(
-                    content=fragment,
-                    excerpt=True,
-                    source_start=offset,
-                    source_end=offset + len(fragment),
-                )
-            size = tokens(json.dumps(item, ensure_ascii=False)) + 2
-            if used + size <= budget:
+
+            out, covered, used = [], set(), 2
+            for row in rows:
+                if len(out) >= 12 or budget - used < 60:
+                    break
+                hit = locate(row["content"], query.strip(), keywords)
+                block_start = hit // PARENT_CHARS * PARENT_CHARS
+                if (row["id"], block_start) in covered:
+                    continue
+                block_end = min(len(row["content"]), block_start + PARENT_CHARS)
+                item = history_block(row, block_start, block_end)
+                item["match_score"] = row["match_score"]
+                item["context_before"], item["context_after"] = [], []
+                size = tokens(json.dumps(item, ensure_ascii=False)) + 2
+                if used + size > budget:
+                    available = (
+                        budget
+                        - used
+                        - tokens(json.dumps({**item, "content": ""}, ensure_ascii=False))
+                        - 24
+                    )
+                    if available <= 0:
+                        continue
+                    text = split_text(row["content"][hit:block_end], available)[0]
+                    item.update(
+                        content=text, excerpt=True, source_start=hit, source_end=hit + len(text)
+                    )
+                    size = tokens(json.dumps(item, ensure_ascii=False)) + 2
+                    if used + size > budget:
+                        continue
+
+                nearby = await (
+                    await conn.execute(
+                        """(SELECT id,role,content,created_at,conversation_id FROM message_context
+                            WHERE person_id=%s AND conversation_id=%s AND id<%s
+                            ORDER BY id DESC LIMIT %s)
+                           UNION ALL
+                           (SELECT id,role,content,created_at,conversation_id FROM message_context
+                            WHERE person_id=%s AND conversation_id=%s AND id>%s AND id<%s
+                            ORDER BY id LIMIT %s)""",
+                        (
+                            person,
+                            row["conversation_id"],
+                            row["id"],
+                            NEIGHBORS,
+                            person,
+                            row["conversation_id"],
+                            row["id"],
+                            cutoff,
+                            NEIGHBORS,
+                        ),
+                    )
+                ).fetchall()
+                earlier = sorted((x for x in nearby if x["id"] < row["id"]), key=lambda x: -x["id"])
+                later = sorted((x for x in nearby if x["id"] > row["id"]), key=lambda x: x["id"])
+                for key, blocks in (
+                    ("context_before", side_blocks(earlier, row, block_start, before=True)),
+                    ("context_after", side_blocks(later, row, block_end, before=False)),
+                ):
+                    for block in blocks:
+                        item[key].append(block)
+                        enlarged = tokens(json.dumps(item, ensure_ascii=False)) + 2
+                        if used + enlarged > budget:
+                            item[key].pop()
+                            break
+                        size = enlarged
+                item["context_before"].reverse()
                 out.append(item)
                 used += size
-            if len(out) >= 12:
-                break
+                covered.add((row["id"], block_start))
+                covered.update(
+                    (block["id"], block.get("source_start", 0))
+                    for block in item["context_before"] + item["context_after"]
+                )
         return out
 
     async def invalidate(self, person, memory_id, reason):
@@ -708,7 +813,6 @@ class MemoryStore:
                     if edit.get("action") != "create" and edit.get("target_id") not in known_ids:
                         raise ValueError("Unknown target memory")
                 changed = []
-                vectors = {}
                 prepared = {}
                 if self.embedder:
                     contents = list(
@@ -718,7 +822,6 @@ class MemoryStore:
                     )
                     if contents:
                         prepared = await self.prepare_chunks(contents)
-                        vectors = {text: parts[0][1] for text, parts in prepared.items()}
                 async with self.pool.connection() as conn:
                     for edit in edits:
                         source = source_map[edit["message_id"]]
@@ -780,12 +883,13 @@ class MemoryStore:
                             "INSERT INTO memory_sources VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
                             (mid, source["id"], edit["quote"]),
                         )
-                        if edit["content"] in vectors and action in ("create", "replace"):
+                        if edit["content"] in prepared and action in ("create", "replace"):
+                            chunks = prepared[edit["content"]]
                             await conn.execute(
                                 "UPDATE memories SET embedding=%s::public.vector,embedding_model=%s WHERE id=%s",
-                                (json.dumps(vectors[edit["content"]]), self.embedder.model_id, mid),
+                                (json.dumps(chunks[0][2]), self.embedder.model_id, mid),
                             )
-                            await self.write_chunks(conn, mid, prepared[edit["content"]])
+                            await self.write_chunks(conn, mid, chunks)
                         await conn.execute(
                             "INSERT INTO memory_events(person_id,memory_id,action,message_id) VALUES (%s,%s,%s,%s)",
                             (person, mid, action, source["id"]),
